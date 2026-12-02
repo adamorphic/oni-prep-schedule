@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>ONI Schedule</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><circle cx='50' cy='50' r='50' fill='%23b81c1c'/></svg>">
+  <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@300;400;500;600;700&display=swap" rel="stylesheet"/>
+  <link rel="stylesheet" href="style.css"/>
+  <link rel="stylesheet" href="app.css"/>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jsbarcode/3.11.5/JsBarcode.all.min.js"></script>
+</head>
+<body class="dark">
+
+<!-- ── NAV ── -->
+<nav id="app-nav">
+  <div class="nav-brand">
+    <span class="nav-dot"></span>
+    <span class="nav-title">ONI SCHEDULE</span>
+  </div>
+
+  <div class="nav-date-row">
+    <button class="nav-arrow" id="nav-prev" title="Previous">&#8249;</button>
+    <span id="nav-date">—</span>
+    <button class="nav-arrow" id="nav-next" title="Next">&#8250;</button>
+    <button class="nav-today-btn" id="nav-today" title="Go to today">Today</button>
+  </div>
+
+  <div class="nav-views">
+    <button class="nav-view-btn" data-view="day">Day</button>
+    <button class="nav-view-btn" data-view="week">Week</button>
+    <button class="nav-view-btn" data-view="month">Month</button>
+    <button class="nav-view-btn" data-view="search">Search</button>
+    <button class="nav-view-btn" data-view="requests">Requests</button>
+  </div>
+
+  <div id="notif-wrap">
+    <button id="notif-btn" title="Activity">
+      <svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/>
+        <path d="M13.73 21a2 2 0 0 1-3.46 0"/>
+      </svg>
+      <span id="notif-badge" style="display:none">0</span>
+    </button>
+    <div id="notif-panel"></div>
+  </div>
+
+  <button id="nav-identity-btn" class="nav-identity-btn" title="Change name">
+    <span class="nav-identity-label">YOU</span>
+    <span id="nav-identity">—</span>
+  </button>
+
+  <span id="app-clock"></span>
+  <button id="app-theme-toggle" title="Toggle theme">☀</button>
+</nav>
+
+<!-- ── MAIN ── -->
+<div id="view-container">
+  <div id="view"><div class="app-loading">Loading…</div></div>
+</div>
+
+<!-- ── DETAIL PANEL ── -->
+<div id="detail-panel">
+  <div id="detail-inner">
+    <button id="detail-close">✕</button>
+    <div id="detail-content"></div>
+  </div>
+</div>
+<div id="detail-overlay"></div>
+
+<!-- ── IDENTITY MODAL ── -->
+<div id="identity-modal">
+  <div id="identity-box">
+    <div id="identity-title">Who are you?</div>
+    <div id="identity-sub">Your name will appear on comments and requests.</div>
+    <input id="identity-input" type="text" placeholder="Your name" maxlength="40" autocomplete="off" spellcheck="false"/>
+    <button id="identity-confirm">Continue</button>
+  </div>
+</div>
+
+<!-- ── BARCODE MODAL ── -->
+<div id="barcode-modal" onclick="closeBarcodeModal()">
+  <div id="barcode-box" onclick="event.stopPropagation()">
+    <div id="barcode-label"></div>
+    <svg id="barcode"></svg>
+
+  </div>
+</div>
+
+<script type="module" src="app.js"></script>
+</body>
+</html>

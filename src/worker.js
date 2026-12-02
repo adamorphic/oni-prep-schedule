@@ -6,6 +6,7 @@
 // GET /api/tv?today=YYYY-MM-DD   what the TV should show right now: today, or the
 //                                next scheduled day within a week
 // GET /api/tv?date=YYYY-MM-DD    one specific day (when someone uses the arrows)
+//   add &prefer=saved           answer instantly from the saved copy, refresh in the background
 //
 // Why this exists: the TV used to call Google Apps Script directly. When Apps
 // Script was slow, asleep or broken, the TV broke with it. Now this Worker pulls
@@ -65,41 +66,61 @@ async function kvGet(env, key) {
   try { return await env.SCHEDULE_KV.get(key, 'json'); } catch { return null; }
 }
 
-// Returns { value, at, stale }. `at` is when this data was last confirmed
-// against the Sheet. `stale` means Google didn't answer and this is a saved copy.
-async function cached(env, ctx, key, pull, waitMs = WAIT_MS) {
-  const freshMs = Number(env.TEST_FRESH_MS) || FRESH_MS;   // tests shorten this; production never sets it
-  const hit = mem.get(key);
-  if (hit && Date.now() - hit.at < freshMs) return { value: hit.value, at: hit.at, stale: false };
+const inflight = new Map(); // kvKey -> refresh promise, so one isolate never asks Google twice at once
 
-  const refresh = (async () => {
-    const value = await pull();
-    const at = Date.now();
-    const json = JSON.stringify(value);
-    mem.set(key, { value, at, json });
-    // Save to KV only when the data changed, or every 15 min to refresh its
-    // timestamp. Keeps well inside the free plan's 1,000 writes a day.
-    if (env.SCHEDULE_KV) {
-      const saved = await kvGet(env, key);
-      const changed = !saved || JSON.stringify(saved.value) !== json;
-      if (changed || at - saved.at > KV_REFRESH_MS) {
-        await env.SCHEDULE_KV.put(key, JSON.stringify({ at, value })).catch(() => {});
-      }
+// Returns { value, at, stale, source }. `at` is when this data was last confirmed
+// against the Sheet. `stale` means Google didn't answer and this is a saved copy.
+//
+// preferSaved: answer from the saved copy right away (if there is one) and
+// refresh in the background. Used when a page first opens or someone clicks to
+// another day, so the screen fills instantly instead of waiting on Google.
+async function cached(env, ctx, key, pull, { waitMs = WAIT_MS, preferSaved = false } = {}) {
+  const freshMs = Number(env.TEST_FRESH_MS) || FRESH_MS;   // tests shorten this; production never sets it
+
+  let hit = mem.get(key);
+  if (!hit) {
+    const saved = await kvGet(env, key);
+    if (saved) {
+      hit = { value: saved.value, at: saved.at, json: JSON.stringify(saved.value), source: 'kv' };
+      mem.set(key, hit);
     }
-    return { value, at, stale: false };
-  })();
-  // Let a slow refresh finish in the background so the next request benefits.
-  ctx.waitUntil(refresh.catch(() => {}));
+  }
+  if (hit && Date.now() - hit.at < freshMs) {
+    return { value: hit.value, at: hit.at, stale: false, source: hit.source || 'memory' };
+  }
+
+  let refresh = inflight.get(key);
+  if (!refresh) {
+    refresh = (async () => {
+      const value = await pull();
+      const at = Date.now();
+      const json = JSON.stringify(value);
+      mem.set(key, { value, at, json, source: 'memory' });
+      // Save to KV only when the data changed, or every 15 min to refresh its
+      // timestamp. Keeps well inside the free plan's 1,000 writes a day.
+      if (env.SCHEDULE_KV) {
+        const saved = await kvGet(env, key);
+        const changed = !saved || JSON.stringify(saved.value) !== json;
+        if (changed || at - saved.at > KV_REFRESH_MS) {
+          await env.SCHEDULE_KV.put(key, JSON.stringify({ at, value })).catch(() => {});
+        }
+      }
+      return { value, at, stale: false, source: 'google' };
+    })();
+    inflight.set(key, refresh);
+    refresh.then(() => inflight.delete(key), () => inflight.delete(key));
+    // Let the refresh finish in the background so the next request benefits.
+    ctx.waitUntil(refresh.catch(() => {}));
+  }
+
+  if (hit && preferSaved) {
+    return { value: hit.value, at: hit.at, stale: false, source: hit.source || 'memory' };
+  }
 
   try {
     return await Promise.race([refresh, timeout(waitMs)]);
   } catch (err) {
-    if (hit) return { value: hit.value, at: hit.at, stale: true };
-    const saved = await kvGet(env, key);
-    if (saved) {
-      mem.set(key, { value: saved.value, at: saved.at, json: JSON.stringify(saved.value) });
-      return { value: saved.value, at: saved.at, stale: true };
-    }
+    if (hit) return { value: hit.value, at: hit.at, stale: true, source: hit.source || 'memory' };
     // Nothing saved yet: wait for Google after all (first run, or after a long outage).
     return await refresh;
   }
@@ -133,7 +154,9 @@ async function handleTV(request, env, ctx) {
     return json({ error: 'Dates must look like 2026-12-02' }, 400);
   }
 
-  const dates = await cached(env, ctx, 'dates', pullDates(env));
+  // prefer=saved: the page just opened or someone clicked to another day.
+  const preferSaved = url.searchParams.get('prefer') === 'saved';
+  const dates = await cached(env, ctx, 'dates', pullDates(env), { preferSaved });
   const byKey = new Map(dates.value.map(d => [d.key, d.tab]));
 
   let target = null;
@@ -150,13 +173,16 @@ async function handleTV(request, env, ctx) {
   let jobs = [];
   let at = dates.at;
   let stale = dates.stale;
+  let source = dates.source;
   if (target && byKey.has(target)) {
     // If Google already failed to answer for the date list, don't make the TV
     // wait a second time: use the saved copy of the day straight away.
-    const day = await cached(env, ctx, `day:${target}`, pullDay(env, byKey.get(target)), dates.stale ? 0 : WAIT_MS);
+    const day = await cached(env, ctx, `day:${target}`, pullDay(env, byKey.get(target)),
+                             { waitMs: dates.stale ? 0 : WAIT_MS, preferSaved });
     jobs = day.value;
     at = Math.min(at, day.at);
     stale = stale || day.stale;
+    source = day.source;
   }
 
   return json({
@@ -166,6 +192,7 @@ async function handleTV(request, env, ctx) {
     jobs,
     stale,                       // true: Google didn't answer, this is the saved copy
     ageMs: Date.now() - at,      // how long ago this was last confirmed against the Sheet
+    source,                      // where this answer came from: google, memory or kv (for troubleshooting)
   });
 }
 

@@ -304,7 +304,10 @@ function startPagination(silent) {
 }
 
 // ── DATA FETCH ───────────────────────────────────────────────────────────────
-async function fetchSchedule() {
+// quick: the page just opened or someone clicked to another day. Ask the server
+// for its saved copy so the screen fills instantly, then catch up a moment later.
+// The regular minute-by-minute refresh waits for fresh data instead.
+async function fetchSchedule(quick) {
   const gen = ++fetchGen;
   const now = new Date();
   const todayDs = localDateStr(now);
@@ -312,8 +315,12 @@ async function fetchSchedule() {
   try {
     // One request: the server picks today or the next scheduled day (auto mode),
     // or returns the specific day someone navigated to.
-    const snap = await tvSnapshot(selectedDate ? { date: selectedDate } : { today: todayDs });
+    const params = selectedDate ? { date: selectedDate } : { today: todayDs };
+    if (quick === true) params.prefer = 'saved';
+    const snap = await tvSnapshot(params);
     if (gen !== fetchGen) return;
+    // Saved copy was more than a few seconds old: fetch the fresh version shortly.
+    if (quick === true && snap.ageMs > 5000) setTimeout(() => { if (gen === fetchGen) fetchSchedule(); }, 1500);
     availableDates = snap.dates || [];
 
     const targetDate = snap.date || null;
@@ -398,7 +405,7 @@ async function fetchSchedule() {
   }
 }
 
-fetchSchedule();
+fetchSchedule(true);
 setInterval(fetchSchedule, 60000);
 
 // ── WATCHDOG ──────────────────────────────────────────────────────────────────
@@ -461,7 +468,7 @@ function returnToToday() {
   idleTimer = null;
   selectedDate = null;
   lastHash = '';
-  fetchSchedule();
+  fetchSchedule(true);
 }
 
 function noteInteraction() {
@@ -476,7 +483,7 @@ function navTo(date) {
   const wrap = document.getElementById('table-wrap');
   wrap.style.transition = 'opacity 0.15s';
   wrap.style.opacity = '0';
-  fetchSchedule();
+  fetchSchedule(true);
   noteInteraction();
 }
 

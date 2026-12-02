@@ -304,98 +304,134 @@ function startPagination(silent) {
 }
 
 // ── DATA FETCH ───────────────────────────────────────────────────────────────
-// quick: the page just opened or someone clicked to another day. Ask the server
-// for its saved copy so the screen fills instantly, then catch up a moment later.
-// The regular minute-by-minute refresh waits for fresh data instead.
+// The board remembers every day it has shown, and the last schedule across
+// reloads, so going back to a day or reopening the page redraws instantly.
+// It then checks the server and only redraws again if something changed.
+const shownSnaps = {};                  // request key -> { snap }
+const SAVED_KEY = 'oni-tv-last-snap';   // survives reloads (today's view only)
+
+function snapKey(params) { return params.date ? 'date:' + params.date : 'today:' + params.today; }
+
+function rememberSnap(key, snap) {
+  shownSnaps[key] = { snap: snap };
+  if (key.indexOf('today:') === 0) {
+    try { localStorage.setItem(SAVED_KEY, JSON.stringify({ key: key, snap: snap })); } catch(e) {}
+  }
+}
+
+function recallSnap(key) {
+  if (shownSnaps[key]) return shownSnaps[key];
+  try {
+    const saved = JSON.parse(localStorage.getItem(SAVED_KEY) || 'null');
+    if (saved && saved.key === key) return { snap: saved.snap };
+  } catch(e) {}
+  return null;
+}
+
+// Draw one snapshot from the server (or a remembered one) on the board.
+function renderSnap(snap, fromServer, todayDs) {
+  const now = new Date();
+  availableDates = snap.dates || [];
+
+  const targetDate = snap.date || null;
+  let rawDaysAhead = 0;
+
+  if (selectedDate) {
+    const [y, m, d] = selectedDate.split('-');
+    const targetDt = new Date(+y, +m - 1, +d);
+    const todayDt = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    rawDaysAhead = Math.round((targetDt - todayDt) / 86400000);
+  } else {
+    rawDaysAhead = snap.daysAhead || 0;
+  }
+
+  displayedDate = targetDate;
+  updateNavUI();
+
+  // Header always shows today in auto mode; shows the target date when manually navigating
+  const headerDate = selectedDate ? targetDate : todayDs;
+  const [hy, hm, hd] = (headerDate || todayDs).split('-');
+  const displayDt = new Date(+hy, +hm - 1, +hd);
+  document.getElementById('date-weekday').textContent =
+    displayDt.toLocaleDateString('en-US', { weekday: 'long' }).toUpperCase();
+  document.getElementById('date-str').textContent =
+    displayDt.toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' }).toUpperCase();
+
+  const wrap = document.getElementById('table-wrap');
+
+  // A remembered copy only redraws the screen; freshness is judged on server answers.
+  if (fromServer) markFresh(snap.ageMs);
+
+  if (!targetDate) {
+    if (pageTimer) clearInterval(pageTimer);
+    wrap.innerHTML = `<div class="empty-state"><p>No jobs scheduled this week</p></div>`;
+    wrap.style.opacity = '1';
+    document.getElementById('job-count').textContent = '';
+    lastHash = '';
+    return;
+  }
+
+  const jobs = snap.jobs || [];
+  const hash = JSON.stringify(jobs) + targetDate;
+  if (hash === lastHash) return;
+  lastHash = hash;
+
+  allJobs = jobs;
+  // upcoming styling only in auto mode when date is in the future
+  const isUpcoming = selectedDate === null && rawDaysAhead > 0;
+  currentDaysAhead = isUpcoming ? rawDaysAhead : 0;
+
+  if (!allJobs.length) {
+    if (pageTimer) clearInterval(pageTimer);
+    wrap.innerHTML = `<div class="empty-state"><p>No jobs scheduled</p></div>`;
+    wrap.style.opacity = '1';
+    document.getElementById('job-count').textContent = '';
+    return;
+  }
+
+  if (isUpcoming) {
+    const [y, m, d] = targetDate.split('-');
+    currentUpcomingDate = new Date(+y, +m - 1, +d)
+      .toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' }).toUpperCase();
+    document.getElementById('date-weekday').style.color = '#b87000';
+    document.getElementById('job-count').style.color = '#b87000';
+    jobCountBase = allJobs.length + ' upcoming job' + (allJobs.length !== 1 ? 's' : '');
+  } else {
+    currentUpcomingDate = '';
+    document.getElementById('date-weekday').style.color = '';
+    document.getElementById('job-count').style.color = '';
+    const suffix = !selectedDate && targetDate === todayDs ? ' today' : '';
+    jobCountBase = allJobs.length + ' job' + (allJobs.length !== 1 ? 's' : '') + suffix;
+  }
+  document.getElementById('job-count').textContent = jobCountBase;
+
+  startPagination(true);
+}
+
+// quick: the page just opened or someone clicked to another day. Redraw from
+// memory right away, ask the server for its saved copy, and catch up a moment
+// later. The regular minute-by-minute refresh waits for fresh data instead.
 async function fetchSchedule(quick) {
   const gen = ++fetchGen;
-  const now = new Date();
-  const todayDs = localDateStr(now);
+  const todayDs = localDateStr(new Date());
+  // One request: the server picks today or the next scheduled day (auto mode),
+  // or returns the specific day someone navigated to.
+  const params = selectedDate ? { date: selectedDate } : { today: todayDs };
+  const key = snapKey(params);
+
+  if (quick === true) {
+    const remembered = recallSnap(key);
+    if (remembered) renderSnap(remembered.snap, false, todayDs);
+  }
 
   try {
-    // One request: the server picks today or the next scheduled day (auto mode),
-    // or returns the specific day someone navigated to.
-    const params = selectedDate ? { date: selectedDate } : { today: todayDs };
     if (quick === true) params.prefer = 'saved';
     const snap = await tvSnapshot(params);
     if (gen !== fetchGen) return;
-    // Saved copy was more than a few seconds old: fetch the fresh version shortly.
+    rememberSnap(key, snap);
+    // Server's saved copy was more than a few seconds old: fetch the fresh version shortly.
     if (quick === true && snap.ageMs > 5000) setTimeout(() => { if (gen === fetchGen) fetchSchedule(); }, 1500);
-    availableDates = snap.dates || [];
-
-    const targetDate = snap.date || null;
-    let rawDaysAhead = 0;
-
-    if (selectedDate) {
-      const [y, m, d] = selectedDate.split('-');
-      const targetDt = new Date(+y, +m - 1, +d);
-      const todayDt = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-      rawDaysAhead = Math.round((targetDt - todayDt) / 86400000);
-    } else {
-      rawDaysAhead = snap.daysAhead || 0;
-    }
-
-    displayedDate = targetDate;
-    updateNavUI();
-
-    // Header always shows today in auto mode; shows the target date when manually navigating
-    const headerDate = selectedDate ? targetDate : todayDs;
-    const [hy, hm, hd] = (headerDate || todayDs).split('-');
-    const displayDt = new Date(+hy, +hm - 1, +hd);
-    document.getElementById('date-weekday').textContent =
-      displayDt.toLocaleDateString('en-US', { weekday: 'long' }).toUpperCase();
-    document.getElementById('date-str').textContent =
-      displayDt.toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' }).toUpperCase();
-
-    const wrap = document.getElementById('table-wrap');
-
-    markFresh(snap.ageMs);
-
-    if (!targetDate) {
-      if (pageTimer) clearInterval(pageTimer);
-      wrap.innerHTML = `<div class="empty-state"><p>No jobs scheduled this week</p></div>`;
-      wrap.style.opacity = '1';
-      document.getElementById('job-count').textContent = '';
-      lastHash = '';
-      return;
-    }
-
-    const jobs = snap.jobs || [];
-    const hash = JSON.stringify(jobs) + targetDate;
-    if (hash === lastHash) return;
-    lastHash = hash;
-
-    allJobs = jobs;
-    // upcoming styling only in auto mode when date is in the future
-    const isUpcoming = selectedDate === null && rawDaysAhead > 0;
-    currentDaysAhead = isUpcoming ? rawDaysAhead : 0;
-
-    if (!allJobs.length) {
-      if (pageTimer) clearInterval(pageTimer);
-      wrap.innerHTML = `<div class="empty-state"><p>No jobs scheduled</p></div>`;
-      wrap.style.opacity = '1';
-      document.getElementById('job-count').textContent = '';
-      return;
-    }
-
-    if (isUpcoming) {
-      const [y, m, d] = targetDate.split('-');
-      currentUpcomingDate = new Date(+y, +m - 1, +d)
-        .toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' }).toUpperCase();
-      document.getElementById('date-weekday').style.color = '#b87000';
-      document.getElementById('job-count').style.color = '#b87000';
-      jobCountBase = allJobs.length + ' upcoming job' + (allJobs.length !== 1 ? 's' : '');
-    } else {
-      currentUpcomingDate = '';
-      document.getElementById('date-weekday').style.color = '';
-      document.getElementById('job-count').style.color = '';
-      const suffix = !selectedDate && targetDate === todayDs ? ' today' : '';
-      jobCountBase = allJobs.length + ' job' + (allJobs.length !== 1 ? 's' : '') + suffix;
-    }
-    document.getElementById('job-count').textContent = jobCountBase;
-
-    startPagination(true);
-
+    renderSnap(snap, true, todayDs);
   } catch(err) {
     if (gen === fetchGen) document.getElementById('last-updated').textContent = 'Offline — retrying…';
   } finally {

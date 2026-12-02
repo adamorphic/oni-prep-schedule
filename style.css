@@ -124,6 +124,19 @@ header {
 
 .accent-stripe { height: 1px; background: var(--border); flex-shrink: 0; }
 
+/* ── STALE DATA BANNER ── */
+.stale-banner {
+  flex-shrink: 0;
+  background: #b87000;
+  color: #fff;
+  font-size: clamp(1rem, 2.4vh, 1.6rem);
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-align: center;
+  padding: clamp(6px, 1.1vh, 12px) 20px;
+}
+.stale-banner[hidden] { display: none; }
+
 /* ── TABLE ── */
 .table-wrap {
   flex: 1;

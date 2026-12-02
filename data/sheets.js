@@ -1,6 +1,8 @@
 const GAS_URL = 'https://script.google.com/macros/s/AKfycbx9kyTwlaH9bge_JaI_NEpG2oW87wxLWH4meXVJfk94mGTdFlYzUbRmvDKIpc4x-MDa/exec';
 
-const CACHE_TTL = 5 * 60 * 1000; // 5 minutes
+// Just under the TV's 60-second refresh, so each refresh gets fresh Sheet data.
+// (The app view clears this cache every minute anyway.)
+const CACHE_TTL = 55 * 1000;
 
 // Normalize any date string to "YYYY-MM-DD"
 // Handles: "2026-2-3", "2026-02-03", "4/15/2026", "4/15/2026"

@@ -1,5 +1,73 @@
 import { listDates, getDate } from './data/sheets.js';
 
+// ── RESILIENCE ────────────────────────────────────────────────────────────────
+// This board runs unattended for weeks. Two failure modes matter: the page
+// wedging (an uncaught error otherwise leaves "Loading schedule…" on the wall
+// indefinitely), and the schedule going stale without saying so.
+const STALE_MS  = 8  * 60 * 1000;  // no fresh data this long → warn on screen
+const WEDGED_MS = 15 * 60 * 1000;  // no fetch even *completed* this long → reload
+const RELOAD_HOUR = 3;             // nightly reload, 24h clock
+
+let lastSuccessAt = Date.now();  // last time schedule data actually loaded
+let lastAttemptAt = Date.now();  // last time a fetch cycle finished, pass or fail
+let reloadScheduled = false;
+
+// Reload only if the site answers right now. Reloading while the TV is off
+// Wi-Fi would strand it on the browser's error page, with no JS left to retry.
+async function reloadIfReachable(reason) {
+  try {
+    const res = await fetch(location.href, { cache: 'no-store' });
+    if (!res.ok) return false;
+  } catch(e) {
+    return false;
+  }
+  console.warn('Board reloading:', reason);
+  location.reload();
+  return true;
+}
+
+function safeReload(reason) {
+  if (reloadScheduled) return;
+  try {
+    // Survives the reload, so a page that breaks on load retries slowly
+    // instead of spinning.
+    const last = +sessionStorage.getItem('oni-tv-last-reload') || 0;
+    if (Date.now() - last < 5 * 60 * 1000) return;
+    sessionStorage.setItem('oni-tv-last-reload', String(Date.now()));
+  } catch(e) {
+    // No sessionStorage — fall back to one reload per page life.
+  }
+  reloadScheduled = true;
+  // Offline: stay on the current page (it keeps retrying) and allow a later attempt.
+  reloadIfReachable(reason).then(ok => { if (!ok) reloadScheduled = false; });
+}
+
+window.addEventListener('error', e => {
+  console.error('Uncaught error on board:', e.error || e.message);
+  setTimeout(() => safeReload('uncaught error'), 5000);
+});
+window.addEventListener('unhandledrejection', e => {
+  console.error('Unhandled rejection on board:', e.reason);
+  setTimeout(() => safeReload('unhandled rejection'), 5000);
+});
+
+function markFresh() {
+  lastSuccessAt = Date.now();
+  document.getElementById('last-updated').textContent =
+    'Updated ' + new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  setStale(false);
+}
+
+function setStale(isStale) {
+  const el = document.getElementById('stale-banner');
+  if (!el) return;
+  if (!isStale) { el.hidden = true; return; }
+  const mins = Math.floor((Date.now() - lastSuccessAt) / 60000);
+  const at = new Date(lastSuccessAt).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+  el.textContent = `SCHEDULE MAY BE OUT OF DATE — last updated ${at}, ${mins} min ago`;
+  el.hidden = false;
+}
+
 // ── CLOCK ────────────────────────────────────────────────────────────────────
 function updateClock() {
   const now = new Date();
@@ -79,6 +147,7 @@ setInterval(fetchTemp, 10 * 60 * 1000);
 let allJobs = [];
 let pageIndex = 0;
 let pageTimer = null;
+let pageFadeTimer = null;   // pending fade-in render
 let currentDaysAhead = 0;
 let currentUpcomingDate = '';
 let lastHash = '';
@@ -183,6 +252,10 @@ function showPage(index, silent, rpp) {
   if (rpp === undefined) rpp = calcRowsPerPage();
   const page = allJobs.slice(index * rpp, index * rpp + rpp);
 
+  // Cancel a fade still in flight, or its pending render will paint this
+  // slice — captured from the old allJobs — over whatever replaced it.
+  if (pageFadeTimer) { clearTimeout(pageFadeTimer); pageFadeTimer = null; }
+
   const render = () => {
     wrap.innerHTML = buildTable(page, index);
   };
@@ -194,7 +267,11 @@ function showPage(index, silent, rpp) {
   } else {
     wrap.style.transition = 'opacity 0.6s ease';
     wrap.style.opacity = '0';
-    setTimeout(() => { render(); wrap.style.opacity = '1'; }, 600);
+    pageFadeTimer = setTimeout(() => {
+      pageFadeTimer = null;
+      render();
+      wrap.style.opacity = '1';
+    }, 600);
   }
 }
 
@@ -265,8 +342,6 @@ async function fetchSchedule() {
       displayDt.toLocaleDateString('en-US', { weekday: 'long' }).toUpperCase();
     document.getElementById('date-str').textContent =
       displayDt.toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' }).toUpperCase();
-    document.getElementById('last-updated').textContent =
-      'Updated ' + now.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
 
     const wrap = document.getElementById('table-wrap');
 
@@ -275,6 +350,7 @@ async function fetchSchedule() {
       wrap.innerHTML = `<div class="empty-state"><p>No jobs scheduled this week</p></div>`;
       document.getElementById('job-count').textContent = '';
       lastHash = '';
+      markFresh();   // the date list came back fine — there is genuinely nothing scheduled
       return;
     }
 
@@ -287,6 +363,7 @@ async function fetchSchedule() {
 
     const jobs = await getDate(targetDate);
     if (gen !== fetchGen) return;
+    markFresh();
     const hash = JSON.stringify(jobs) + targetDate;
     if (hash === lastHash) return;
     lastHash = hash;
@@ -323,11 +400,37 @@ async function fetchSchedule() {
 
   } catch(err) {
     if (gen === fetchGen) document.getElementById('last-updated').textContent = 'Offline — retrying…';
+  } finally {
+    // Notes that the cycle completed at all. The watchdog reads this to tell
+    // "the network is down" from "the page has wedged".
+    lastAttemptAt = Date.now();
   }
 }
 
 fetchSchedule();
 setInterval(fetchSchedule, 60000);
+
+// ── WATCHDOG ──────────────────────────────────────────────────────────────────
+setInterval(() => {
+  setStale(Date.now() - lastSuccessAt > STALE_MS);
+  // Only reload when fetches have stopped completing at all. If they are
+  // completing and failing, the network is down — reloading would drop the
+  // board onto the browser's offline page with no JS left to retry.
+  const sinceAttempt = Date.now() - lastAttemptAt;
+  if (sinceAttempt > WEDGED_MS) safeReload(`no fetch completed in ${Math.round(sinceAttempt / 60000)} min`);
+}, 60000);
+
+// Cheap insurance against slow leaks and month-old browser state.
+function scheduleNightlyReload() {
+  const now = new Date();
+  const next = new Date(now.getFullYear(), now.getMonth(), now.getDate(), RELOAD_HOUR, 0, 0);
+  if (next <= now) next.setDate(next.getDate() + 1);
+  setTimeout(async function attempt() {
+    // If the network is down at reload time, try again in 10 minutes.
+    if (!(await reloadIfReachable('nightly refresh'))) setTimeout(attempt, 10 * 60 * 1000);
+  }, next - now);
+}
+scheduleNightlyReload();
 
 // ── MIDNIGHT ROLLOVER ────────────────────────────────────────────────────────
 function scheduleMidnight() {
@@ -356,6 +459,24 @@ function bustTodayCache() {
   try { localStorage.removeItem(`oni_date_${localDateStr(new Date())}`); } catch(e) {}
 }
 
+// A stray keypress must not strand the lobby board on some other date.
+const IDLE_RETURN_MS = 5 * 60 * 1000;
+let idleTimer = null;
+
+function returnToToday() {
+  clearTimeout(idleTimer);
+  idleTimer = null;
+  selectedDate = null;
+  bustTodayCache();
+  lastHash = '';
+  fetchSchedule();
+}
+
+function noteInteraction() {
+  clearTimeout(idleTimer);
+  idleTimer = selectedDate === null ? null : setTimeout(returnToToday, IDLE_RETURN_MS);
+}
+
 function navTo(date) {
   const todayDs = localDateStr(new Date());
   selectedDate = date === todayDs ? null : date;
@@ -365,6 +486,7 @@ function navTo(date) {
   wrap.style.transition = 'opacity 0.15s';
   wrap.style.opacity = '0';
   fetchSchedule();
+  noteInteraction();
 }
 
 document.getElementById('nav-prev').addEventListener('click', () => {
@@ -389,12 +511,7 @@ document.getElementById('nav-next').addEventListener('click', () => {
   }
 });
 
-document.getElementById('nav-today').addEventListener('click', () => {
-  selectedDate = null;
-  bustTodayCache();
-  lastHash = '';
-  fetchSchedule();
-});
+document.getElementById('nav-today').addEventListener('click', returnToToday);
 
 document.addEventListener('keydown', e => {
   if (e.key === 'ArrowLeft'  && !document.getElementById('nav-prev').disabled) document.getElementById('nav-prev').click();

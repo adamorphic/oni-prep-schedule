@@ -23,6 +23,15 @@
     "GAS_URL": "https://script.google.com/macros/s/AKfycbx9kyTwlaH9bge_JaI_NEpG2oW87wxLWH4meXVJfk94mGTdFlYzUbRmvDKIpc4x-MDa/exec"
   },
 
+  // Settings for test branches (e.g. `preview`). Cloudflare keeps these separate
+  // from the live site on purpose. Previews read the same Sheet but have no saved-copy
+  // storage; the server just keeps its copy in memory there.
+  "previews": {
+    "vars": {
+      "GAS_URL": "https://script.google.com/macros/s/AKfycbx9kyTwlaH9bge_JaI_NEpG2oW87wxLWH4meXVJfk94mGTdFlYzUbRmvDKIpc4x-MDa/exec"
+    }
+  },
+
   // Keep the public address and per-branch preview links switched on.
   "workers_dev": true,
   "preview_urls": true,

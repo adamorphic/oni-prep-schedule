@@ -125,17 +125,6 @@ header {
 .accent-stripe { height: 1px; background: var(--border); flex-shrink: 0; }
 
 /* ── STALE DATA BANNER ── */
-.stale-banner {
-  flex-shrink: 0;
-  background: #b87000;
-  color: #fff;
-  font-size: clamp(1rem, 2.4vh, 1.6rem);
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  text-align: center;
-  padding: clamp(6px, 1.1vh, 12px) 20px;
-}
-.stale-banner[hidden] { display: none; }
 
 /* ── TABLE ── */
 .table-wrap {
@@ -246,6 +235,8 @@ footer {
   opacity: 0.6;
 }
 #footer-center { color: var(--mid); opacity: 0.6; }
+/* Schedule hasn't refreshed in 10+ min: quiet amber note, readable up close */
+#last-updated.is-stale { color: #b87000; opacity: 1; font-weight: 600; }
 
 /* ── BARCODE MODAL ── */
 #barcode-modal {

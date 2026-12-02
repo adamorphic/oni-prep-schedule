@@ -17,9 +17,12 @@ const GAS_URL_DEFAULT =
   'https://script.google.com/macros/s/AKfycbx9kyTwlaH9bge_JaI_NEpG2oW87wxLWH4meXVJfk94mGTdFlYzUbRmvDKIpc4x-MDa/exec';
 
 const FRESH_MS      = 50 * 1000;       // reuse a pull from the Sheet for this long
-const WAIT_MS       = 4 * 1000;        // how long a TV waits on Google before getting the saved copy
+const WAIT_MS       = 12 * 1000;       // how long a refresh waits on Google before falling back to the saved copy.
+                                       // Viewers never see this wait: the board keeps showing the current schedule.
+                                       // (Opening the page or switching days skips it: prefer=saved answers instantly.)
 const GAS_TIMEOUT   = 25 * 1000;       // give up on a single Apps Script call after this
-const KV_REFRESH_MS = 15 * 60 * 1000;  // re-save an unchanged copy this often, so its "checked at" stays honest
+const KV_REFRESH_MS = 5 * 60 * 1000;   // re-save an unchanged copy this often, so its "checked at" stays honest
+                                       // (well under the TV's 10-minute warning; ~600 writes/day max, free plan allows 1,000)
 const LOOKAHEAD     = 7;               // days the TV looks ahead when today is empty
 
 // Per-isolate memory. Cloudflare may start fresh isolates at any time; KV covers that.
@@ -97,7 +100,7 @@ async function cached(env, ctx, key, pull, { waitMs = WAIT_MS, preferSaved = fal
       const json = JSON.stringify(value);
       mem.set(key, { value, at, json, source: 'memory' });
       // Save to KV only when the data changed, or every 15 min to refresh its
-      // timestamp. Keeps well inside the free plan's 1,000 writes a day.
+      // timestamp. Stays inside the free plan's 1,000 writes a day.
       if (env.SCHEDULE_KV) {
         const saved = await kvGet(env, key);
         const changed = !saved || JSON.stringify(saved.value) !== json;

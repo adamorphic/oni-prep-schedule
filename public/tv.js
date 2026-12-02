@@ -4,7 +4,7 @@ import { tvSnapshot } from './data/tv-api.js';
 // This board runs unattended for weeks. Two failure modes matter: the page
 // wedging (an uncaught error otherwise leaves "Loading schedule…" on the wall
 // indefinitely), and the schedule going stale without saying so.
-const STALE_MS  = 8  * 60 * 1000;  // no fresh data this long → warn on screen
+const STALE_MS  = 10 * 60 * 1000;  // no fresh data this long → footer note turns amber
 const WEDGED_MS = 15 * 60 * 1000;  // no fetch even *completed* this long → reload
 const RELOAD_HOUR = 3;             // nightly reload, 24h clock
 
@@ -61,14 +61,15 @@ function markFresh(ageMs) {
   setStale(Date.now() - lastSuccessAt > STALE_MS);
 }
 
+// Quiet warning: the footer's "Updated" note turns amber and says how old the data is.
 function setStale(isStale) {
-  const el = document.getElementById('stale-banner');
+  const el = document.getElementById('last-updated');
   if (!el) return;
-  if (!isStale) { el.hidden = true; return; }
+  el.classList.toggle('is-stale', isStale);
+  if (!isStale) return;
   const mins = Math.floor((Date.now() - lastSuccessAt) / 60000);
   const at = new Date(lastSuccessAt).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
-  el.textContent = `SCHEDULE MAY BE OUT OF DATE — last updated ${at}, ${mins} min ago`;
-  el.hidden = false;
+  el.textContent = 'Last updated ' + at + ' · ' + mins + ' min ago';
 }
 
 // ── CLOCK ────────────────────────────────────────────────────────────────────

@@ -1,4 +1,4 @@
-import { listDates, getDate } from './data/sheets.js';
+import { tvSnapshot } from './data/tv-api.js';
 
 // ── RESILIENCE ────────────────────────────────────────────────────────────────
 // This board runs unattended for weeks. Two failure modes matter: the page
@@ -51,11 +51,14 @@ window.addEventListener('unhandledrejection', e => {
   setTimeout(() => safeReload('unhandled rejection'), 5000);
 });
 
-function markFresh() {
-  lastSuccessAt = Date.now();
+// ageMs: how long ago the server last confirmed this data against the Sheet.
+// When Google is down the server hands out its saved copy with a growing age,
+// so the warning reflects the data's real age, not just "the request worked".
+function markFresh(ageMs) {
+  lastSuccessAt = Date.now() - (ageMs || 0);
   document.getElementById('last-updated').textContent =
-    'Updated ' + new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-  setStale(false);
+    'Updated ' + new Date(lastSuccessAt).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  setStale(Date.now() - lastSuccessAt > STALE_MS);
 }
 
 function setStale(isStale) {
@@ -307,28 +310,22 @@ async function fetchSchedule() {
   const todayDs = localDateStr(now);
 
   try {
-    // Skip listDates round-trip when navigating to a known date
-    if (!availableDates.length || !selectedDate) {
-      availableDates = await listDates();
-      if (gen !== fetchGen) return;
-    }
+    // One request: the server picks today or the next scheduled day (auto mode),
+    // or returns the specific day someone navigated to.
+    const snap = await tvSnapshot(selectedDate ? { date: selectedDate } : { today: todayDs });
+    if (gen !== fetchGen) return;
+    availableDates = snap.dates || [];
 
-    let targetDate = null;
+    const targetDate = snap.date || null;
     let rawDaysAhead = 0;
 
     if (selectedDate) {
-      targetDate = selectedDate;
-      const [y, m, d] = targetDate.split('-');
+      const [y, m, d] = selectedDate.split('-');
       const targetDt = new Date(+y, +m - 1, +d);
       const todayDt = new Date(now.getFullYear(), now.getMonth(), now.getDate());
       rawDaysAhead = Math.round((targetDt - todayDt) / 86400000);
     } else {
-      for (let i = 0; i <= 7; i++) {
-        const d = new Date(now);
-        d.setDate(now.getDate() + i);
-        const ds = localDateStr(d);
-        if (availableDates.includes(ds)) { targetDate = ds; rawDaysAhead = i; break; }
-      }
+      rawDaysAhead = snap.daysAhead || 0;
     }
 
     displayedDate = targetDate;
@@ -345,25 +342,18 @@ async function fetchSchedule() {
 
     const wrap = document.getElementById('table-wrap');
 
+    markFresh(snap.ageMs);
+
     if (!targetDate) {
       if (pageTimer) clearInterval(pageTimer);
       wrap.innerHTML = `<div class="empty-state"><p>No jobs scheduled this week</p></div>`;
+      wrap.style.opacity = '1';
       document.getElementById('job-count').textContent = '';
       lastHash = '';
-      markFresh();   // the date list came back fine — there is genuinely nothing scheduled
       return;
     }
 
-    // Show loading state before the fetch (only when content will change)
-    if (!lastHash) {
-      wrap.innerHTML = '<div class="empty-state"><p>Loading…</p></div>';
-      wrap.style.transition = 'opacity 0.2s';
-      wrap.style.opacity = '1';
-    }
-
-    const jobs = await getDate(targetDate);
-    if (gen !== fetchGen) return;
-    markFresh();
+    const jobs = snap.jobs || [];
     const hash = JSON.stringify(jobs) + targetDate;
     if (hash === lastHash) return;
     lastHash = hash;
@@ -376,6 +366,7 @@ async function fetchSchedule() {
     if (!allJobs.length) {
       if (pageTimer) clearInterval(pageTimer);
       wrap.innerHTML = `<div class="empty-state"><p>No jobs scheduled</p></div>`;
+      wrap.style.opacity = '1';
       document.getElementById('job-count').textContent = '';
       return;
     }
@@ -439,7 +430,6 @@ function scheduleMidnight() {
   setTimeout(() => {
     // Only auto-advance in auto mode; if manually navigated, leave it alone
     if (selectedDate === null) {
-      bustTodayCache();
       lastHash = '';
       fetchSchedule();
     }
@@ -454,10 +444,13 @@ window.addEventListener('resize', () => {
   resizeTimer = setTimeout(() => { if (allJobs.length) startPagination(true); }, 150);
 });
 
-// ── DATE NAVIGATION ──────────────────────────────────────────────────────────
-function bustTodayCache() {
-  try { localStorage.removeItem(`oni_date_${localDateStr(new Date())}`); } catch(e) {}
+// Row heights depend on the font. If it finishes loading after the first
+// render, re-measure so pages don't overflow or leave gaps.
+if (document.fonts && document.fonts.ready) {
+  document.fonts.ready.then(() => { if (allJobs.length) startPagination(true); });
 }
+
+// ── DATE NAVIGATION ──────────────────────────────────────────────────────────
 
 // A stray keypress must not strand the lobby board on some other date.
 const IDLE_RETURN_MS = 5 * 60 * 1000;
@@ -467,7 +460,6 @@ function returnToToday() {
   clearTimeout(idleTimer);
   idleTimer = null;
   selectedDate = null;
-  bustTodayCache();
   lastHash = '';
   fetchSchedule();
 }
@@ -480,7 +472,6 @@ function noteInteraction() {
 function navTo(date) {
   const todayDs = localDateStr(new Date());
   selectedDate = date === todayDs ? null : date;
-  if (!selectedDate) bustTodayCache();
   lastHash = '';
   const wrap = document.getElementById('table-wrap');
   wrap.style.transition = 'opacity 0.15s';

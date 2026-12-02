@@ -1,0 +1,31 @@
+{
+  // Cloudflare reads this on every push to GitHub. The name must match the Worker.
+  "name": "oni-prep-schedule",
+  "main": "src/worker.js",
+  "compatibility_date": "2026-11-01",
+
+  // The website: the TV board (index.html), the app (app.html), fonts, logo.
+  // Served straight from Cloudflare; only /api/... runs src/worker.js.
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS"
+  },
+
+  // Keeps the last good copy of the schedule, so the TV has something to show
+  // when Google Apps Script doesn't answer. Cloudflare creates it on first deploy.
+  "kv_namespaces": [
+    { "binding": "SCHEDULE_KV" }
+  ],
+
+  "vars": {
+    // The Google Apps Script web app that reads the Sheet. If you redeploy the
+    // script as a NEW deployment, its URL changes: update it here.
+    "GAS_URL": "https://script.google.com/macros/s/AKfycbx9kyTwlaH9bge_JaI_NEpG2oW87wxLWH4meXVJfk94mGTdFlYzUbRmvDKIpc4x-MDa/exec"
+  },
+
+  // Keep the public address and per-branch preview links switched on.
+  "workers_dev": true,
+  "preview_urls": true,
+
+  "observability": { "enabled": true }
+}

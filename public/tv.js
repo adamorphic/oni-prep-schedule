@@ -133,14 +133,13 @@ document.addEventListener('mousemove', resetCursorTimer);
 resetCursorTimer();
 
 // ── WEATHER ──────────────────────────────────────────────────────────────────
+// The board's own server picks a working source (Santa Monica Airport, LAX, or a
+// forecast) and remembers the last reading. If it can't answer, keep what's shown.
 function fetchTemp() {
-  fetch('https://api.weather.gov/stations/KSMO/observations/latest', {
-    headers: { 'User-Agent': 'ONI Schedule (ottonemenz.com)' }
-  })
-    .then(r => r.json())
+  fetch('/api/weather', { cache: 'no-store' })
+    .then(r => r.ok ? r.json() : null)
     .then(data => {
-      const c = data.properties.temperature.value;
-      if (c !== null) document.getElementById('temp').textContent = Math.round(c * 9/5 + 32) + '°F';
+      if (data && typeof data.tempF === 'number') document.getElementById('temp').textContent = data.tempF + '°F';
     })
     .catch(() => {});
 }

@@ -7,6 +7,7 @@
 //                                next scheduled day within a week
 // GET /api/tv?date=YYYY-MM-DD    one specific day (when someone uses the arrows)
 //   add &prefer=saved           answer instantly from the saved copy, refresh in the background
+// GET /api/weather               outdoor temperature for the footer
 //
 // Why this exists: the TV used to call Google Apps Script directly. When Apps
 // Script was slow, asleep or broken, the TV broke with it. Now this Worker pulls
@@ -77,11 +78,11 @@ const inflight = new Map(); // kvKey -> refresh promise, so one isolate never as
 // preferSaved: answer from the saved copy right away (if there is one) and
 // refresh in the background. Used when a page first opens or someone clicks to
 // another day, so the screen fills instantly instead of waiting on Google.
-async function cached(env, ctx, key, pull, { waitMs = WAIT_MS, preferSaved = false } = {}) {
+async function cached(env, ctx, key, pull, { waitMs = WAIT_MS, preferSaved = false, persist = true } = {}) {
   const freshMs = Number(env.TEST_FRESH_MS) || FRESH_MS;   // tests shorten this; production never sets it
 
   let hit = mem.get(key);
-  if (!hit) {
+  if (!hit && persist) {
     const saved = await kvGet(env, key);
     if (saved) {
       hit = { value: saved.value, at: saved.at, json: JSON.stringify(saved.value), source: 'kv' };
@@ -101,7 +102,7 @@ async function cached(env, ctx, key, pull, { waitMs = WAIT_MS, preferSaved = fal
       mem.set(key, { value, at, json, source: 'memory' });
       // Save to KV only when the data changed, or every 15 min to refresh its
       // timestamp. Stays inside the free plan's 1,000 writes a day.
-      if (env.SCHEDULE_KV) {
+      if (env.SCHEDULE_KV && persist) {
         const saved = await kvGet(env, key);
         const changed = !saved || JSON.stringify(saved.value) !== json;
         if (changed || at - saved.at > KV_REFRESH_MS) {
@@ -199,6 +200,52 @@ async function handleTV(request, env, ctx) {
   });
 }
 
+// ── WEATHER ─────────────────────────────────────────────────────────────────
+// Outdoor temperature for the footer. Fetched here instead of on the TV, so the
+// TV never calls outside services and the weather service sees a proper app name.
+// Santa Monica Airport first, then LAX, then the Open-Meteo forecast for the shop.
+const STATIONS = ['KSMO', 'KLAX'];
+const SHOP = { lat: 33.9875, lon: -118.3891 };   // 5700 Buckingham Pkwy, Culver City
+const MAX_OBS_AGE = 3 * 60 * 60 * 1000;          // ignore station readings older than 3 hours
+
+function pullWeather(env) {
+  return async () => {
+    const nws = env.NWS_BASE || 'https://api.weather.gov';   // tests override; production never sets it
+    const headers = { 'User-Agent': 'ONI Prep Schedule (ottonemenz.com)', Accept: 'application/geo+json' };
+    for (const station of STATIONS) {
+      try {
+        const res = await fetch(`${nws}/stations/${station}/observations?limit=6`,
+                                { headers, signal: AbortSignal.timeout(8000) });
+        if (!res.ok) continue;
+        const json = await res.json();
+        // Newest reading that actually has a temperature (short special reports often don't)
+        for (const f of json.features || []) {
+          const p = f.properties || {};
+          const c = p.temperature && p.temperature.value;
+          if (typeof c === 'number' && Date.now() - Date.parse(p.timestamp) < MAX_OBS_AGE) {
+            return { tempF: Math.round(c * 9 / 5 + 32), source: station, observedAt: p.timestamp };
+          }
+        }
+      } catch { /* try the next source */ }
+    }
+    const om = env.OPEN_METEO_URL || 'https://api.open-meteo.com/v1/forecast';
+    const url = `${om}?latitude=${SHOP.lat}&longitude=${SHOP.lon}&current=temperature_2m&temperature_unit=fahrenheit`;
+    const res = await fetch(url, { signal: AbortSignal.timeout(8000) });
+    if (!res.ok) throw new Error('No weather source answered');
+    const json = await res.json();
+    const t = json.current && json.current.temperature_2m;
+    if (typeof t !== 'number') throw new Error('No weather source answered');
+    return { tempF: Math.round(t), source: 'open-meteo', observedAt: json.current.time };
+  };
+}
+
+async function handleWeather(env, ctx) {
+  // Answer instantly from the last reading and refresh in the background.
+  // Not saved to KV: weather isn't worth spending the daily write allowance on.
+  const w = await cached(env, ctx, 'weather', pullWeather(env), { preferSaved: true, persist: false });
+  return json({ ...w.value, stale: w.stale, ageMs: Date.now() - w.at });
+}
+
 function json(body, status = 200) {
   return new Response(JSON.stringify(body), {
     status,
@@ -211,6 +258,7 @@ export default {
     const { pathname } = new URL(request.url);
     try {
       if (pathname === '/api/tv') return await handleTV(request, env, ctx);
+      if (pathname === '/api/weather') return await handleWeather(env, ctx);
       if (pathname.startsWith('/api/')) return json({ error: 'Not found' }, 404);
     } catch (err) {
       console.error('API error:', err && err.stack || err);

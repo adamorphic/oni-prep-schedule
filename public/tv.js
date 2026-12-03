@@ -312,10 +312,11 @@ const SAVED_KEY = 'oni-tv-last-snap';   // survives reloads (today's view only)
 
 function snapKey(params) { return params.date ? 'date:' + params.date : 'today:' + params.today; }
 
-function rememberSnap(key, snap) {
-  shownSnaps[key] = { snap: snap };
+// confirmedAt: when the server last checked this copy against the Sheet (this TV's clock).
+function rememberSnap(key, snap, confirmedAt) {
+  shownSnaps[key] = { snap: snap, confirmedAt: confirmedAt };
   if (key.indexOf('today:') === 0) {
-    try { localStorage.setItem(SAVED_KEY, JSON.stringify({ key: key, snap: snap })); } catch(e) {}
+    try { localStorage.setItem(SAVED_KEY, JSON.stringify({ key: key, snap: snap, confirmedAt: confirmedAt })); } catch(e) {}
   }
 }
 
@@ -323,7 +324,7 @@ function recallSnap(key) {
   if (shownSnaps[key]) return shownSnaps[key];
   try {
     const saved = JSON.parse(localStorage.getItem(SAVED_KEY) || 'null');
-    if (saved && saved.key === key) return { snap: saved.snap };
+    if (saved && saved.key === key) return { snap: saved.snap, confirmedAt: saved.confirmedAt };
   } catch(e) {}
   return null;
 }
@@ -428,10 +429,17 @@ async function fetchSchedule(quick) {
     if (quick === true) params.prefer = 'saved';
     const snap = await tvSnapshot(params);
     if (gen !== fetchGen) return;
-    rememberSnap(key, snap);
     // Server's saved copy was more than a few seconds old: fetch the fresh version shortly.
-    if (quick === true && snap.ageMs > 5000) setTimeout(() => { if (gen === fetchGen) fetchSchedule(); }, 1500);
-    renderSnap(snap, true, todayDs);
+    const followUp = quick === true && snap.ageMs > 5000;
+    if (followUp) setTimeout(() => { if (gen === fetchGen) fetchSchedule(); }, 1500);
+    // Never trade what's on screen for an older copy. (The server's backup copy can
+    // trail the Sheet by a few minutes; that's fine as long as it never wins here.)
+    const confirmedAt = Date.now() - (snap.ageMs || 0);
+    const prev = recallSnap(key);
+    if (prev && prev.confirmedAt && confirmedAt < prev.confirmedAt - 2000) return;
+    rememberSnap(key, snap, confirmedAt);
+    // A copy that's about to be replaced redraws the screen but isn't judged for freshness.
+    renderSnap(snap, !followUp, todayDs);
   } catch(err) {
     if (gen === fetchGen) document.getElementById('last-updated').textContent = 'Offline — retrying…';
   } finally {

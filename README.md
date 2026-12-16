@@ -16,8 +16,11 @@ Google Sheet ──► Apps Script (doGet) ──► src/worker.js ──► TV 
 - **`public/`** is the website. Cloudflare serves these files as they are.
 - **`src/worker.js`** is the small server behind `/api/tv`. It pulls the schedule from
   Apps Script at most about once a minute and keeps the last good copy in Workers KV.
-  If Google is slow or down, the TV gets that copy and shows an "out of date" bar once
-  it's more than 8 minutes old.
+  If Google is slow or down, the TV gets that copy, and the footer's "Updated" note turns
+  amber once the data is more than 10 minutes old.
+- **`public/vignettes.js`** is an easter egg: click the logo on the TV and a little prep tech
+  pops out from behind it and does a short bit. To preview them all, add `?vignette=all`
+  to the address.
 - **`wrangler.jsonc`** is Cloudflare's settings for the above. If the Apps Script is ever
   redeployed as a *new* deployment, its URL changes: update `GAS_URL` there.
 - Comments, requests and attachments in the app go to a separate Worker,

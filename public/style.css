@@ -323,3 +323,5 @@ header { position: relative; }
 .vg .thin  { stroke-width: 3.5; }
 .vg .blush { fill: var(--red); opacity: 0.45; }
 .vg .tally { fill: #ff3b30; }
+.vg .roll  { fill: none; stroke: var(--red); stroke-width: 7; }
+.vg .strip { stroke: var(--red); stroke-width: 9; }
